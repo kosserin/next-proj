@@ -1,0 +1,194 @@
+name: AI ticket
+
+on:
+  # Checks Linear twice an hour, 06:00-17:59 UTC, Monday to Friday
+  schedule:
+    - cron: "7,37 6-17 * * 1-5"
+  # Adds a "Run workflow" button in the Actions tab
+  workflow_dispatch:
+    inputs:
+      key:
+        description: Linear issue ID, e.g. ENG-123 (empty = next matching ticket)
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ai-ticket # one ticket at a time
+  cancel-in-progress: false
+
+env:
+  # EDIT THESE to match Linear. TEAM is the prefix of your issue IDs (ENG-123 -> ENG)
+  TEAM: ENG
+  STATUS_READY: Ready for Development
+  STATUS_WORKING: In Progress
+  STATUS_REVIEW: In Review
+  LABEL_READY: low complexity
+  LABEL_FAILED: ai needs human
+  RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+
+jobs:
+  # 1. Find a ticket, check it and claim it. Has Linear access, no Claude.
+  claim:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      claimed: ${{ steps.move.outputs.claimed }}
+      key: ${{ steps.find.outputs.key }}
+    env:
+      LINEAR_API_KEY: ${{ secrets.LINEAR_API_KEY }}
+    steps:
+      - uses: actions/checkout@v6
+      - name: Find and check ticket
+        id: find
+        env:
+          INPUT_KEY: ${{ inputs.key }}
+        run: |
+          KEY=${INPUT_KEY:-$(bash .github/ai/linear.sh next "$TEAM" "$STATUS_READY" "$LABEL_READY")}
+          if [[ -z "$KEY" ]]; then echo "No matching tickets"; exit 0; fi
+          bash .github/ai/linear.sh get "$KEY" > issue.json
+          jq -e --arg s "$STATUS_READY" --arg l "$LABEL_READY" '
+            (.state.name | ascii_downcase) == ($s | ascii_downcase)
+            and any(.labels.nodes[]; (.name | ascii_downcase) == ($l | ascii_downcase))' issue.json \
+            || { echo "::error::$KEY is not in '$STATUS_READY' with label '$LABEL_READY'"; exit 1; }
+          jq -r '"# \(.identifier): \(.title)\n\n\(.description // "(no description)")"' issue.json > ticket.md
+          echo "key=$KEY" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v4
+        if: steps.find.outputs.key
+        with:
+          name: ticket
+          path: ticket.md
+      - name: Move to working column
+        id: move
+        if: steps.find.outputs.key
+        env:
+          KEY: ${{ steps.find.outputs.key }}
+        run: |
+          bash .github/ai/linear.sh move "$KEY" "$STATUS_WORKING"
+          echo "claimed=true" >> "$GITHUB_OUTPUT"
+
+  # 2. Claude writes code. No Linear or GitHub write credentials in this job.
+  implement:
+    needs: claim
+    if: needs.claim.outputs.claimed == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/download-artifact@v4
+        with:
+          name: ticket
+          path: ${{ runner.temp }}/ticket
+      # ADAPT: your project's install command
+      - run: npm ci
+      - run: npm install -g @anthropic-ai/claude-code
+      - name: Run Claude
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          SCHEMA: >-
+            {"type":"object","properties":{"status":{"type":"string","enum":["done","blocked"]},
+            "title":{"type":"string"},"summary":{"type":"string"}},
+            "required":["status","title","summary"]}
+        # ADAPT: the Bash(...) entries are the only commands beyond read-only ones that Claude may run
+        run: |
+          mkdir -p "$RUNNER_TEMP/out"
+          claude -p "$(cat .github/ai/prompt.md)" \
+            --model claude-sonnet-5-6 \
+            --permission-mode dontAsk \
+            --allowedTools "Read,Edit,Write,Bash(npm test *),Bash(npm run lint *),Bash(npm run build *)" \
+            --max-turns 60 \
+            --max-budget-usd 5 \
+            --output-format json \
+            --json-schema "$SCHEMA" \
+            < "$RUNNER_TEMP/ticket/ticket.md" > "$RUNNER_TEMP/out/result.json"
+      - name: Collect patch
+        run: |
+          jq '{is_error, total_cost_usd, num_turns, status: .structured_output.status}' "$RUNNER_TEMP/out/result.json"
+          jq -e '.is_error == false and .structured_output.status == "done"' "$RUNNER_TEMP/out/result.json"
+          git add -A
+          git diff --cached --binary > "$RUNNER_TEMP/out/change.patch"
+          test -s "$RUNNER_TEMP/out/change.patch" || { echo "::error::No code changes"; exit 1; }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: result
+          path: ${{ runner.temp }}/out
+
+  # 3. Commit, push, open PR, move ticket. Never executes the generated code.
+  publish:
+    needs: [claim, implement]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      KEY: ${{ needs.claim.outputs.key }}
+      LINEAR_API_KEY: ${{ secrets.LINEAR_API_KEY }}
+    steps:
+      # Your own token, not the built-in GITHUB_TOKEN, so that CI runs on the PR
+      - uses: actions/checkout@v6
+        with:
+          token: ${{ secrets.AI_GITHUB_TOKEN }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: result
+          path: ${{ runner.temp }}/out
+      - name: Commit, push, open PR
+        id: pr
+        env:
+          GH_TOKEN: ${{ secrets.AI_GITHUB_TOKEN }}
+          BASE: ${{ github.ref_name }}
+        run: |
+          out="$RUNNER_TEMP/out"
+          branch="ai/$KEY-$GITHUB_RUN_NUMBER"
+          title="$KEY: $(jq -r '.structured_output.title' "$out/result.json" | tr '\n' ' ' | cut -c1-100)"
+          { jq -r '.structured_output.summary' "$out/result.json"
+            printf '\n---\nLinear: %s\nGenerated by Claude: %s\n' "$KEY" "$RUN_URL"
+          } > "$RUNNER_TEMP/body.md"
+
+          git switch -c "$branch"
+          git apply --index "$out/change.patch"
+          if [[ -n "$(git diff --cached --name-only --no-renames -- .github)" ]]; then
+            echo "::error::Patch touches .github/"; exit 1
+          fi
+          git config user.name "ai-ticket-bot"
+          git config user.email "ai-ticket-bot@users.noreply.github.com"
+          git commit -m "$title"
+          git push origin "$branch"
+          url=$(gh pr create --base "$BASE" --head "$branch" --title "$title" --body-file "$RUNNER_TEMP/body.md")
+          echo "url=$url" >> "$GITHUB_OUTPUT"
+      - name: Update Linear
+        env:
+          PR_URL: ${{ steps.pr.outputs.url }}
+        run: |
+          bash .github/ai/linear.sh comment "$KEY" "PR ready for review: $PR_URL"
+          bash .github/ai/linear.sh move "$KEY" "$STATUS_REVIEW"
+
+  # 4. Anything went wrong after claiming: hand the ticket back to a human.
+  handback:
+    needs: [claim, implement, publish]
+    if: always() && needs.claim.outputs.claimed == 'true' && needs.publish.result != 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      KEY: ${{ needs.claim.outputs.key }}
+      LINEAR_API_KEY: ${{ secrets.LINEAR_API_KEY }}
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          name: result
+          path: ${{ runner.temp }}/out
+      - name: Comment, relabel, move back
+        run: |
+          why=$(jq -r '.structured_output.summary // empty' "$RUNNER_TEMP/out/result.json" 2>/dev/null || true)
+          bash .github/ai/linear.sh comment "$KEY" "The AI run did not finish. ${why:-See the log.} Run: $RUN_URL"
+          # Label first: otherwise the next run would pick the ticket up again
+          bash .github/ai/linear.sh swap-label "$KEY" "$LABEL_READY" "$LABEL_FAILED"
+          bash .github/ai/linear.sh move "$KEY" "$STATUS_READY"
