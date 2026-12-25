@@ -21,8 +21,8 @@ concurrency:
 
 env:
   # EDIT THESE to match Linear. TEAM is the prefix of your issue IDs (ENG-123 -> ENG)
-  TEAM: ENG
-  STATUS_READY: Ready for Development
+  TEAM: AND
+  STATUS_READY: Todo
   STATUS_WORKING: In Progress
   STATUS_REVIEW: In Review
   LABEL_READY: low complexity
