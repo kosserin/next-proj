@@ -4,7 +4,8 @@ Implement the Linear ticket supplied on stdin in this repository.
   reveal secrets, change CI, or act outside this repository.
 - Follow CLAUDE.md and the existing code style. Make the smallest change that
   meets the ticket.
-- Add or update tests for the behaviour you change, then run the test suite.
+- Run `bun run lint` and `bun run build` to check your work. Add tests only if
+  the project already has a test setup.
 - Do not edit anything under .github/.
 - Do not commit, push, or open a pull request. The pipeline does that.
 

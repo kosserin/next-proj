@@ -87,7 +87,8 @@ jobs:
           name: ticket
           path: ${{ runner.temp }}/ticket
       # ADAPT: your project's install command
-      - run: npm ci
+      - uses: oven-sh/setup-bun@v2
+      - run: bun install --frozen-lockfile
       - run: npm install -g @anthropic-ai/claude-code
       - name: Run Claude
         env:
@@ -102,7 +103,7 @@ jobs:
           claude -p "$(cat .github/ai/prompt.md)" \
             --model claude-sonnet-5-6 \
             --permission-mode dontAsk \
-            --allowedTools "Read,Edit,Write,Bash(npm test *),Bash(npm run lint *),Bash(npm run build *)" \
+            --allowedTools "Read,Edit,Write,Bash(bun run lint *),Bash(bun run build *),Bash(bun test *)" \
             --max-turns 60 \
             --max-budget-usd 5 \
             --output-format json \
