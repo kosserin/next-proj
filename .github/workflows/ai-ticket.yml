@@ -56,7 +56,7 @@ jobs:
             || { echo "::error::$KEY is not in '$STATUS_READY' with label '$LABEL_READY'"; exit 1; }
           jq -r '"# \(.identifier): \(.title)\n\n\(.description // "(no description)")"' issue.json > ticket.md
           echo "key=$KEY" >> "$GITHUB_OUTPUT"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: steps.find.outputs.key
         with:
           name: ticket
@@ -80,10 +80,10 @@ jobs:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
-          node-version: 22
-      - uses: actions/download-artifact@v4
+          node-version: 24
+      - uses: actions/download-artifact@v8
         with:
           name: ticket
           path: ${{ runner.temp }}/ticket
@@ -117,7 +117,7 @@ jobs:
           git add -A
           git diff --cached --binary > "$RUNNER_TEMP/out/change.patch"
           test -s "$RUNNER_TEMP/out/change.patch" || { echo "::error::No code changes"; exit 1; }
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: result
@@ -136,7 +136,7 @@ jobs:
       - uses: actions/checkout@v6
         with:
           token: ${{ secrets.AI_GITHUB_TOKEN }}
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: result
           path: ${{ runner.temp }}/out
@@ -182,7 +182,7 @@ jobs:
       LINEAR_API_KEY: ${{ secrets.LINEAR_API_KEY }}
     steps:
       - uses: actions/checkout@v6
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         continue-on-error: true
         with:
           name: result
