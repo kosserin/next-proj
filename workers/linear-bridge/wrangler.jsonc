@@ -1,0 +1,9 @@
+{
+  "name": "linear-bridge",
+  "main": "index.ts",
+  "compatibility_date": "2026-12-01",
+  "observability": { "enabled": true }
+  // Secrets, set with `bunx wrangler secret put <NAME>`:
+  //   LINEAR_WEBHOOK_SECRET  signing secret from the Linear webhook page
+  //   GITHUB_TOKEN           fine-grained token, this repo only, Actions: read and write
+}

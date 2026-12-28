@@ -1,10 +1,10 @@
 name: AI ticket
 
 on:
-  # Checks Linear twice an hour, 06:00-17:59 UTC, Monday to Friday
+  # Fallback for missed webhooks: every 3 hours, 06:07-15:07 UTC, Monday to Friday
   schedule:
-    - cron: "7,37 6-17 * * 1-5"
-  # Adds a "Run workflow" button in the Actions tab
+    - cron: "7 6-17/3 * * 1-5"
+  # Started by workers/linear-bridge, or the "Run workflow" button in the Actions tab
   workflow_dispatch:
     inputs:
       key:
@@ -17,6 +17,7 @@ permissions:
 
 concurrency:
   group: ai-ticket # one ticket at a time
+  queue: max # keep all waiting runs, not just the newest
   cancel-in-progress: false
 
 env:
